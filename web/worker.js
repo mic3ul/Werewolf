@@ -14,6 +14,30 @@ const ROLE_DESCRIPTIONS = {
 
 const TELEGRAM_API = (token, method) => `https://api.telegram.org/bot${token}/${method}`;
 
+const LOBBY_TIMEOUT_MS = 5 * 60 * 1000;
+const NIGHT_TIMEOUT_MS = 90 * 1000;
+const DAY_TIMEOUT_MS = 150 * 1000;
+const GAME_TIMEOUT_MS = 45 * 60 * 1000;
+
+const GROUP_COMMANDS = [
+  { command: "newgame", description: "إنشاء غرفة جديدة" },
+  { command: "join", description: "الانضمام إلى غرفة اللعب" },
+  { command: "leave", description: "مغادرة اللوبي قبل البداية" },
+  { command: "begin", description: "بدء اللعبة (منشئ الغرفة)" },
+  { command: "players", description: "عرض اللاعبين وحالتهم" },
+  { command: "endday", description: "إنهاء التصويت مبكرًا (المنشئ)" },
+  { command: "cancel", description: "إلغاء الجولة الحالية" },
+  { command: "help", description: "عرض المساعدة والأوامر" },
+];
+
+async function registerGroupCommands(env) {
+  return telegram(env, "setMyCommands", {
+    commands: GROUP_COMMANDS,
+    scope: { type: "all_group_chats" },
+    language_code: "ar",
+  });
+}
+
 async function telegram(env, method, payload) {
   const response = await fetch(TELEGRAM_API(env.BOT_TOKEN, method), {
     method: "POST",
@@ -194,6 +218,7 @@ function dayKeyboard(room) {
 }
 
 async function openNight(env, room) {
+  room.phaseDeadlineAt = Date.now() + NIGHT_TIMEOUT_MS;
   room.phase = "night";
   room.round += 1;
   room.actions = { killVotes: {}, protect: null, inspect: null };
@@ -217,6 +242,7 @@ async function openNight(env, room) {
 }
 
 async function startGame(env, room) {
+  room.gameDeadlineAt = Date.now() + GAME_TIMEOUT_MS;
   const roles = buildRoles(room.players.length);
   const shuffledPlayers = shuffle(room.players);
   shuffledPlayers.forEach((player, index) => {
@@ -264,14 +290,14 @@ async function checkAndFinish(env, room) {
   return true;
 }
 
-async function resolveNight(env, room) {
+async function resolveNight(env, room, force = false) {
   const alive = room.players.filter((player) => player.alive);
   const wolves = alive.filter((player) => player.role === "wolf");
   const doctor = alive.find((player) => player.role === "doctor");
   const qais = alive.find((player) => player.role === "qais");
-  if (!wolves.every((player) => room.actions.killVotes[player.userId])) return;
-  if (doctor && !room.actions.protect) return;
-  if (qais && !room.actions.inspect) return;
+  if (!force && !wolves.every((player) => room.actions.killVotes[player.userId])) return;
+  if (!force && doctor && !room.actions.protect) return;
+  if (!force && qais && !room.actions.inspect) return;
 
   const counts = new Map();
   for (const targetId of Object.values(room.actions.killVotes)) {
@@ -303,6 +329,7 @@ async function resolveNight(env, room) {
   }
   if (await checkAndFinish(env, room)) return;
   room.phase = "day";
+  room.phaseDeadlineAt = Date.now() + DAY_TIMEOUT_MS;
   room.actions = { killVotes: {}, protect: null, inspect: null };
   room.votes = {};
   await saveRoom(env, room);
@@ -392,6 +419,7 @@ async function handleGroupCommand(env, message, command) {
   };
 
   if (command === "help" || command === "start") {
+    await registerGroupCommands(env);
     await sendMessage(env, chatId,
       "🐺 WeirdWolf — لعبة المستذئبين\n\n/newgame — إنشاء غرفة\n/join — الانضمام للغرفة\n/leave — مغادرة اللوبي\n/begin — بدء اللعبة (منشئ الغرفة فقط)\n/players — عرض اللاعبين\n/endday — إنهاء التصويت مبكرًا (منشئ الغرفة)\n/cancel — إلغاء الجولة (منشئ الغرفة)\n\nاضغط الزر أدناه لفتح البوت في الخاص وتفعيل استقبال دورك السري.",
       { reply_markup: privateStartKeyboard });
@@ -415,10 +443,13 @@ async function handleGroupCommand(env, message, command) {
       actions: { killVotes: {}, protect: null, inspect: null },
       votes: {},
       createdAt: Date.now(),
+      lobbyDeadlineAt: Date.now() + LOBBY_TIMEOUT_MS,
+      gameDeadlineAt: null,
+      phaseDeadlineAt: null,
     };
     await saveRoom(env, room);
     await sendMessage(env, chatId,
-      `🐺 WeirdWolf — غرفة جديدة\nأنشأها: ${firstName}\n\nاكتب /join للانضمام. تحتاج الجولة إلى 4 لاعبين على الأقل. لا تنسوا فتح البوت الخاص والضغط على Start أولًا.`);
+      `🐺 WeirdWolf — غرفة جديدة\nأنشأها: ${firstName}\n\nاكتب /join للانضمام. تحتاج الجولة إلى 4 لاعبين على الأقل.\n⏳ مهلة التسجيل: 5 دقائق، وستبدأ تلقائيًا عند اكتمال 4 لاعبين. افتحوا الخاص واضغطوا Start قبل الانضمام.`);
     return;
   }
 
@@ -524,6 +555,48 @@ function htmlPage() {
 }
 
 export default {
+  async scheduled(controller, env) {
+    const now = Date.now();
+    const result = await env.DB.prepare("SELECT data FROM rooms").all();
+    for (const row of result.results || []) {
+      let room;
+      try { room = JSON.parse(row.data); } catch { continue; }
+      if (!room || room.phase === "finished") continue;
+
+      if (room.phase === "lobby" && room.lobbyDeadlineAt && now >= room.lobbyDeadlineAt) {
+        if (room.players.length >= 4) {
+          await startGame(env, room);
+        } else {
+          room.phase = "finished";
+          room.phaseDeadlineAt = null;
+          await saveRoom(env, room);
+          await sendMessage(env, room.chatId,
+            `انتهت مهلة التسجيل (5 دقائق) ولم يكتمل الحد الأدنى. أُغلقت الغرفة وفيها ${room.players.length} لاعبًا. اكتب /newgame للمحاولة مجددًا.`);
+        }
+        continue;
+      }
+
+      if (room.gameDeadlineAt && now >= room.gameDeadlineAt) {
+        room.phase = "finished";
+        room.phaseDeadlineAt = null;
+        room.gameDeadlineAt = null;
+        await saveRoom(env, room);
+        await sendMessage(env, room.chatId,
+          "⏱️ انتهى الحد الأقصى لمدة المباراة (45 دقيقة). أُغلقت الجولة بالتعادل الزمني. اكتب /newgame لبدء جولة جديدة.");
+        continue;
+      }
+
+      if (room.phaseDeadlineAt && now >= room.phaseDeadlineAt) {
+        if (room.phase === "night") {
+          await resolveNight(env, room, true);
+        } else if (room.phase === "day") {
+          await sendMessage(env, room.chatId, "⏳ انتهت مهلة التصويت النهاري (دقيقتان ونصف). سيُحتسب التصويت المسجل فقط.");
+          await resolveDay(env, room, true);
+        }
+      }
+    }
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/") {
@@ -547,9 +620,13 @@ export default {
         secret_token: env.WEBHOOK_SECRET,
         allowed_updates: ["message", "callback_query"],
       });
+      if (!setup.ok) {
+        return Response.json({ ok: false, error: setup.description || "Webhook registration failed." }, { status: 502 });
+      }
+      const commands = await registerGroupCommands(env);
       return Response.json(
-        { ok: Boolean(setup.ok), description: setup.ok ? "Webhook registered." : (setup.description || "Telegram rejected the request.") },
-        { status: setup.ok ? 200 : 502 },
+        { ok: Boolean(commands.ok), description: commands.ok ? "Webhook and group command menu registered." : `Webhook registered, but command menu failed: ${commands.description || "unknown error"}` },
+        { status: commands.ok ? 200 : 502 },
       );
     }
     if (url.pathname !== "/telegram/webhook" || request.method !== "POST") {
