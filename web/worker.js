@@ -225,7 +225,7 @@ async function openNight(env, room) {
   room.votes = {};
   await saveRoom(env, room);
   await sendGameMoment(env, room.chatId,
-    `🌙 حلّ الليل ${room.round}. الأدوار الخاصة تتلقى خياراتها في الخاص؛ انتظروا حتى يعلن البوت النتيجة.`, "night");
+    `🌙 حلّ الليل ${room.round}. أمام أصحاب الأدوار الخاصة 90 ثانية لإرسال اختياراتهم؛ بعد انتهاء المهلة تُحتسب الاختيارات المسجلة فقط.`, "night");
   const living = room.players.filter((player) => player.alive);
   for (const player of living) {
     if (!["wolf", "doctor", "qais"].includes(player.role)) continue;
@@ -334,7 +334,7 @@ async function resolveNight(env, room, force = false) {
   room.votes = {};
   await saveRoom(env, room);
   await sendGameMoment(env, room.chatId,
-    "☀️ بدأ النهار. ناقشوا ثم صوّتوا على اللاعب الذي تريدون إقصاءه. يمكن لكل لاعب تغيير صوته قبل اكتمال التصويت.",
+    "☀️ بدأ النهار. أمامكم دقيقتان ونصف للنقاش والتصويت. يمكن لكل لاعب تغيير صوته قبل انتهاء المهلة؛ بعدها يُحتسب المسجل فقط.",
     "day", { reply_markup: dayKeyboard(room) });
 }
 
@@ -407,6 +407,7 @@ async function handleCallback(env, query) {
 }
 
 async function handleGroupCommand(env, message, command) {
+  await registerGroupCommands(env);
   const chatId = String(message.chat.id);
   const userId = String(message.from.id);
   const firstName = message.from.first_name || "Player";
@@ -419,7 +420,6 @@ async function handleGroupCommand(env, message, command) {
   };
 
   if (command === "help" || command === "start") {
-    await registerGroupCommands(env);
     await sendMessage(env, chatId,
       "🐺 WeirdWolf — لعبة المستذئبين\n\n/newgame — إنشاء غرفة\n/join — الانضمام للغرفة\n/leave — مغادرة اللوبي\n/begin — بدء اللعبة (منشئ الغرفة فقط)\n/players — عرض اللاعبين\n/endday — إنهاء التصويت مبكرًا (منشئ الغرفة)\n/cancel — إلغاء الجولة (منشئ الغرفة)\n\nاضغط الزر أدناه لفتح البوت في الخاص وتفعيل استقبال دورك السري.",
       { reply_markup: privateStartKeyboard });
