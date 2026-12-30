@@ -31,11 +31,19 @@ const GROUP_COMMANDS = [
 ];
 
 async function registerGroupCommands(env) {
-  return telegram(env, "setMyCommands", {
-    commands: GROUP_COMMANDS,
-    scope: { type: "all_group_chats" },
-    language_code: "ar",
-  });
+  // Register an unlocalized fallback as well as group commands so Telegram
+  // can resolve the command list for users with any app language.
+  const [groups, defaults] = await Promise.all([
+    telegram(env, "setMyCommands", {
+      commands: GROUP_COMMANDS,
+      scope: { type: "all_group_chats" },
+    }),
+    telegram(env, "setMyCommands", {
+      commands: GROUP_COMMANDS,
+      scope: { type: "default" },
+    }),
+  ]);
+  return { ok: groups.ok && defaults.ok, groups, defaults };
 }
 
 async function telegram(env, method, payload) {
